@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Zungu Owner Page</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; background: #f3f6fb; color: #0a1a33; font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 34rem; margin: 0 auto; padding: 16px; }
+h1 { font-size: 1.4rem; } h2 { font-size: 1.1rem; margin: 0 0 .6rem; }
+section, form { background: #fff; border: 1px solid #d5deeb; border-radius: 14px; padding: 1rem; margin-bottom: 1rem; }
+label { display: block; font-weight: 700; margin-bottom: .8rem; }
+input { display: block; width: 100%; margin-top: .3rem; padding: .7rem; font: inherit; border: 1px solid #b9c6da; border-radius: 10px; }
+button, .btn { display: inline-block; padding: .7rem 1.1rem; font: 700 1rem system-ui, sans-serif; color: #fff; background: #1d4ed8; border: 0; border-radius: 999px; cursor: pointer; text-decoration: none; }
+button:disabled { opacity: .6; }
+button.small { padding: .35rem .8rem; font-size: .85rem; background: #b42318; }
+button.plain { background: #4f5f7a; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { display: flex; justify-content: space-between; align-items: center; gap: .8rem; padding: .6rem 0; border-top: 1px solid #d5deeb; }
+li small { display: block; color: #4f5f7a; }
+.msg { overflow-wrap: anywhere; color: #b42318; min-height: 1.5em; margin: .6rem 0 0; }
+.code { font: 900 1.8rem ui-monospace, monospace; margin: .3rem 0 .8rem; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Zungu Shoe Wash: owner page</h1>
+
+  <form id="login">
+    <label>Email<input type="email" id="email" autocomplete="username" required></label>
+    <label>Password<input type="password" id="password" autocomplete="current-password" required></label>
+    <button>Log in</button>
+    <p class="msg" id="login-msg" role="status"></p>
+  </form>
+
+  <div id="app" hidden>
+    <form id="order">
+      <h2>Record an order</h2>
+      <label>Customer phone number<input type="tel" id="phone" placeholder="0XX XXX XXXX" required></label>
+      <label>Number of pairs<input type="number" id="pairs" min="1" max="50" value="1" required></label>
+      <button id="save">Save</button>
+      <p class="msg" id="order-msg" role="status"></p>
+    </form>
+
+    <section id="result" hidden>
+      <p id="visit"></p>
+      <p>Review code</p>
+      <p class="code" id="code"></p>
+      <a class="btn" id="send" target="_blank" rel="noopener">Send code on WhatsApp</a>
+    </section>
+
+    <section><h2>Latest orders</h2><ul id="orders"></ul></section>
+    <section><h2>Customers by visits</h2><ul id="customers"></ul></section>
+    <section><h2>Customer profiles</h2><ul id="profiles"></ul></section>
+    <button class="plain" id="logout">Log out</button>
+  </div>
+</main>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
+import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
+import { getFirestore, doc, collection, query, orderBy, limit, getDocs, runTransaction } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
+
+const app = initializeApp({ apiKey: "AIzaSyDhRCIVtwdFTx0u9vGxBE-ZCFjRKD2CtAg", projectId: "zungu-shoe-wash-e6718" });
+const auth = getAuth(app);
+const db = getFirestore(app);
+const $ = (id) => document.getElementById(id);
+const statsRef = doc(db, "stats", "public");
+
+function newCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  return "ZSW-" + Array.from(crypto.getRandomValues(new Uint8Array(5)), (n) => chars[n % chars.length]).join("");
+}
+function cleanPhone(v) {
+  const p = v.replace(/[\s()-]/g, "").replace(/^\+?27/, "0");
+  return /^0\d{9}$/.test(p) ? p : null;
+}
+function row(title, detail) {
+  const li = document.createElement("li"), box = document.createElement("div"), small = document.createElement("small");
+  box.textContent = title;
+  small.textContent = detail;
+  box.appendChild(small);
+  li.appendChild(box);
+  return li;
+}
+
+async function saveOrder(phone, pairs) {
+  const code = newCode();
+  const visits = await runTransaction(db, async (t) => {
+    const customerRef = doc(db, "customers", phone), codeRef = doc(db, "codes", code);
+    const customer = await t.get(customerRef), stats = await t.get(statsRef);
+    if ((await t.get(codeRef)).exists()) throw new Error("Please tap Save again.");
+    const c = customer.data() || { visits: 0, pairs: 0 };
+    const s = stats.data() || { totalPairs: 0, returningCustomers: 0 };
+    const now = Date.now();
+    t.set(customerRef, { visits: c.visits + 1, pairs: c.pairs + pairs, lastVisit: now });
+    t.set(statsRef, { totalPairs: s.totalPairs + pairs, returningCustomers: s.returningCustomers + (c.visits === 1 ? 1 : 0) });
+    t.set(codeRef, { active: true });
+    t.set(doc(db, "orders", code), { phone, pairs, createdAt: now });
+    return c.visits + 1;
+  });
+  return { code, visits };
+}
+
+async function removeOrder(code) {
+  await runTransaction(db, async (t) => {
+    const orderRef = doc(db, "orders", code);
+    const order = (await t.get(orderRef)).data();
+    if (!order) return;
+    const customerRef = doc(db, "customers", order.phone);
+    const c = (await t.get(customerRef)).data();
+    const s = (await t.get(statsRef)).data() || { totalPairs: 0, returningCustomers: 0 };
+    let returning = s.returningCustomers;
+    if (c) {
+      if (c.visits === 2) returning -= 1;
+      if (c.visits <= 1) t.delete(customerRef);
+      else t.set(customerRef, { visits: c.visits - 1, pairs: c.pairs - order.pairs, lastVisit: c.lastVisit });
+    }
+    t.set(statsRef, { totalPairs: Math.max(0, s.totalPairs - order.pairs), returningCustomers: Math.max(0, returning) });
+    t.delete(doc(db, "codes", code));
+    t.delete(orderRef);
+  });
+}
+
+async function loadLists() {
+  try {
+    const orders = await getDocs(query(collection(db, "orders"), orderBy("createdAt", "desc"), limit(20)));
+    const customers = await getDocs(query(collection(db, "customers"), orderBy("visits", "desc"), limit(100)));
+    const profiles = await getDocs(query(collection(db, "profiles"), orderBy("createdAt", "desc"), limit(500)));
+    const names = new Map();
+    $("profiles").textContent = "";
+    profiles.forEach((d) => {
+      names.set(d.id, d.data().username);
+      $("profiles").appendChild(row(d.data().username, d.id));
+    });
+    const who = (phone) => (names.has(phone) ? names.get(phone) + " (" + phone + ")" : phone);
+    $("orders").textContent = "";
+    orders.forEach((d) => {
+      const o = d.data();
+      const li = row(who(o.phone) + ", " + o.pairs + (o.pairs === 1 ? " pair" : " pairs"), new Date(o.createdAt).toLocaleDateString("en-ZA") + ", code " + d.id);
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "small";
+      b.textContent = "Remove";
+      b.onclick = async () => {
+        if (!confirm("Remove this order? Use this only for mistakes.")) return;
+        b.disabled = true;
+        try { await removeOrder(d.id); $("result").hidden = true; await loadLists(); }
+        catch (e) { b.disabled = false; $("order-msg").textContent = "Could not remove the order. Try again."; }
+      };
+      li.appendChild(b);
+      $("orders").appendChild(li);
+    });
+    $("customers").textContent = "";
+    customers.forEach((d) => {
+      const c = d.data();
+      $("customers").appendChild(row(who(d.id), c.visits + (c.visits === 1 ? " visit, " : " visits, ") + c.pairs + (c.pairs === 1 ? " pair" : " pairs")));
+    });
+    $("order-msg").textContent = "";
+  } catch (e) {
+    $("order-msg").textContent = e.code === "permission-denied" ? "Access denied. The Firestore rules must contain this UID: " + auth.currentUser.uid + " (project zungu-shoe-wash-e6718)" : "Could not load your records.";
+  }
+}
+
+$("login").onsubmit = async (e) => {
+  e.preventDefault();
+  $("login-msg").textContent = "";
+  try { await signInWithEmailAndPassword(auth, $("email").value.trim(), $("password").value); }
+  catch (x) { $("login-msg").textContent = "Could not log in. Check your email, password and internet."; }
+};
+$("logout").onclick = () => signOut(auth);
+onAuthStateChanged(auth, (user) => {
+  $("login").hidden = !!user;
+  $("app").hidden = !user;
+  $("result").hidden = true;
+  $("orders").textContent = "";
+  $("customers").textContent = "";
+  $("profiles").textContent = "";
+  $("password").value = "";
+  if (user) loadLists();
+});
+
+$("order").onsubmit = async (e) => {
+  e.preventDefault();
+  const phone = cleanPhone($("phone").value), pairs = Number($("pairs").value);
+  $("result").hidden = true;
+  if (!phone) { $("order-msg").textContent = "Enter a 10-digit phone number."; return; }
+  if (!Number.isInteger(pairs) || pairs < 1 || pairs > 50) { $("order-msg").textContent = "Enter 1 to 50 pairs."; return; }
+  $("save").disabled = true;
+  $("order-msg").textContent = "Saving…";
+  try {
+    const r = await saveOrder(phone, pairs);
+    $("order").reset();
+    await loadLists();
+    $("visit").textContent = "Saved. This is visit number " + r.visits + " for " + phone + ".";
+    $("code").textContent = r.code;
+    $("send").href = "https://wa.me/27" + phone.slice(1) + "?text=" + encodeURIComponent("Thank you for choosing Zungu Shoe Wash! Rate your clean on our website with this one-time review code: " + r.code);
+    $("result").hidden = false;
+  } catch (x) {
+    $("order-msg").textContent = x.code === "permission-denied" ? "Access denied. The Firestore rules must contain this UID: " + auth.currentUser.uid + " (project zungu-shoe-wash-e6718)" : "Could not save. Check your internet and try again.";
+  }
+  $("save").disabled = false;
+};
+</script>
+</body>
+</html>

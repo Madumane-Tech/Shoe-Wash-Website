@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://zungushoewash.co.za/sitemap.xml
